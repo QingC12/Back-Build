@@ -13,6 +13,8 @@ permissions:
 
 jobs:
   build:
+    # Paused until the owner chooses an approved private-source access method.
+    if: ${{ false }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -24,16 +26,10 @@ jobs:
             echo '::error::source_sha must be an exact 40-character commit SHA'
             exit 1
           fi
-      - name: Checkout private source with read-only deploy key
-        uses: actions/checkout@v4
-        with:
-          repository: QingC12/Back
-          ref: ${{ inputs.source_sha }}
-          ssh-key: ${{ secrets.BACK_SOURCE_DEPLOY_KEY }}
-          persist-credentials: false
-          fetch-depth: 1
-          show-progress: false
-          path: back-source
+      - name: Private source access is paused
+        run: |
+          echo '::error::Private-source authorization is not configured; no checkout or build will run.'
+          exit 1
       - name: Build and verify private source without publishing logs
         shell: bash
         working-directory: back-source
