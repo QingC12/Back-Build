@@ -1,0 +1,93 @@
+name: Build Back arm64e
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Exact 40-character commit SHA from private QingC12/Back'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Validate exact source commit
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo '::error::source_sha must be an exact 40-character commit SHA'
+            exit 1
+          fi
+      - name: Checkout private source with read-only deploy key
+        uses: actions/checkout@v4
+        with:
+          repository: QingC12/Back
+          ref: ${{ inputs.source_sha }}
+          ssh-key: ${{ secrets.BACK_SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+          show-progress: false
+          path: back-source
+      - name: Build and verify private source without publishing logs
+        shell: bash
+        working-directory: back-source
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$(mktemp "$RUNNER_TEMP/back-build.XXXXXX")"
+          trap 'rm -f "$log"' EXIT
+          if bash -euo pipefail >"$log" 2>&1 <<'BUILD'
+          cc -std=c11 -Wall -Wextra -Werror tests/test_policy.c -lm -o "$RUNNER_TEMP/test_policy"
+          "$RUNNER_TEMP/test_policy"
+          brew install dpkg ldid
+          curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos -o "$RUNNER_TEMP/install-theos"
+          bash "$RUNNER_TEMP/install-theos"
+          export THEOS="$HOME/theos"
+          make clean package FINALPACKAGE=1 ARCHS=arm64e
+          shopt -s nullglob
+          packages=(packages/*.deb)
+          test "${#packages[@]}" -eq 1
+          deb="${packages[0]}"
+          test "$(dpkg-deb -f "$deb" Architecture)" = "iphoneos-arm64e"
+          test "$(dpkg-deb -f "$deb" Version)" = "2.0-4"
+          dest="$RUNNER_TEMP/back-check"
+          mkdir -p "$dest"
+          dpkg-deb -x "$deb" "$dest"
+          dylib="$dest/Library/MobileSubstrate/DynamicLibraries/Back.dylib"
+          prefs="$dest/Library/PreferenceBundles/leftPanPrefs.bundle/leftPanPrefs"
+          settings="$dest/Library/MobileSubstrate/DynamicLibraries/BackSettings.dylib"
+          test "$(lipo -archs "$dylib")" = "arm64e"
+          test "$(lipo -archs "$prefs")" = "arm64e"
+          test "$(lipo -archs "$settings")" = "arm64e"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :entry:isController' "$dest/Library/PreferenceLoader/Preferences/leftPanPrefs.plist")" = "true"
+          test ! -e "$dest/Library/MobileSubstrate/DynamicLibraries/leftPan.dylib"
+          otool -L "$dylib"
+          otool -L "$prefs"
+          cp "$deb" "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
+          BUILD
+          then
+            shasum -a 256 "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
+          else
+            echo '::error::构建失败'
+            exit 1
+          fi
+      - name: Upload only the verified package
+        uses: actions/upload-artifact@v4
+        with:
+          name: back-arm64e-deb
+          path: ${{ runner.temp }}/Back-2.0-4-arm64e.deb
+          retention-days: 1
+          if-no-files-found: error
+      - name: Remove temporary private source and build intermediates
+        if: always()
+        shell: bash
+        run: |
+          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/install-theos" "$RUNNER_TEMP/Back-2.0-4-arm64e.deb" >/dev/null 2>&1
