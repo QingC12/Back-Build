@@ -48,7 +48,7 @@ jobs:
           if bash -euo pipefail >"$log" 2>&1 <<'BUILD'
           cc -std=c11 -Wall -Wextra -Werror tests/test_policy.c -lm -o "$RUNNER_TEMP/test_policy"
           "$RUNNER_TEMP/test_policy"
-          brew install dpkg ldid
+          brew install dpkg ldid ripgrep
           curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos -o "$RUNNER_TEMP/install-theos"
           bash "$RUNNER_TEMP/install-theos"
           export THEOS="$HOME/theos"
@@ -77,7 +77,10 @@ jobs:
           then
             shasum -a 256 "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
           else
-            echo '::error::构建失败'
+            if command -v rg >/dev/null; then
+              rg --no-heading --no-filename --only-matching '[[:alnum:]_.-]+\.(xm|mm|m|h):[0-9]+:[0-9]+: (fatal )?error:|Undefined symbols for architecture arm64e|ld: symbol\(s\) not found for architecture arm64e|curl: \([0-9]+\)' "$log" | head -n 10 || true
+            fi
+            echo '::error::Build failed; private source and full diagnostics withheld'
             exit 1
           fi
       - name: Upload only the verified package
