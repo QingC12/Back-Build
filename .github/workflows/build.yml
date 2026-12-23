@@ -45,6 +45,13 @@ jobs:
           set -euo pipefail
           cc -std=c11 -Wall -Wextra -Werror tests/test_policy.c -lm -o "$RUNNER_TEMP/test_policy" 2>/dev/null
           "$RUNNER_TEMP/test_policy" >/dev/null 2>&1
+      - name: Test defaults, upgrades and every settings preset
+        shell: bash
+        working-directory: back-source
+        run: |
+          set -euo pipefail
+          clang -fobjc-arc -framework Foundation tests/test_settings.m -o "$RUNNER_TEMP/test_settings" >/dev/null 2>&1
+          "$RUNNER_TEMP/test_settings" >/dev/null 2>&1
       - name: Install Intel build tools from prebuilt binaries
         shell: bash
         run: |
@@ -104,7 +111,7 @@ jobs:
           python3 - "$dest/control" <<'PY'
           import pathlib,sys
           lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
-          assert {'Package: com.25mao.leftpan','Architecture: iphoneos-arm64e','Version: 2.0-4'}.issubset(lines)
+          assert {'Package: com.25mao.leftpan','Architecture: iphoneos-arm64e','Version: 2.0-5'}.issubset(lines)
           PY
           ar -p "$deb" data.tar.gz | tar -xzf - -C "$dest"
           dylib="$dest/Library/MobileSubstrate/DynamicLibraries/Back.dylib"
@@ -117,17 +124,17 @@ jobs:
           test ! -e "$dest/Library/MobileSubstrate/DynamicLibraries/leftPan.dylib"
           otool -L "$dylib" >/dev/null
           otool -L "$prefs" >/dev/null
-          cp "$deb" "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
-          shasum -a 256 "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
+          cp "$deb" "$RUNNER_TEMP/Back-2.0-5-arm64e.deb"
+          shasum -a 256 "$RUNNER_TEMP/Back-2.0-5-arm64e.deb"
       - name: Upload only the verified package
         uses: actions/upload-artifact@v4
         with:
           name: back-arm64e-deb
-          path: ${{ runner.temp }}/Back-2.0-4-arm64e.deb
+          path: ${{ runner.temp }}/Back-2.0-5-arm64e.deb
           retention-days: 1
           if-no-files-found: error
       - name: Remove temporary private source and build intermediates
         if: always()
         shell: bash
         run: |
-          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/install-theos" "$RUNNER_TEMP/Back-2.0-4-arm64e.deb" >/dev/null 2>&1
+          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/test_settings" "$RUNNER_TEMP/tools" "$RUNNER_TEMP/Back-2.0-5-arm64e.deb" >/dev/null 2>&1
