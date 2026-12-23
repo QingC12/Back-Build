@@ -46,13 +46,19 @@ jobs:
           log="$(mktemp "$RUNNER_TEMP/back-build.XXXXXX")"
           trap 'rm -f "$log"' EXIT
           if bash -euo pipefail >"$log" 2>&1 <<'BUILD'
+          phase_file="$RUNNER_TEMP/back-build-phase"
+          echo policy > "$phase_file"
           cc -std=c11 -Wall -Wextra -Werror tests/test_policy.c -lm -o "$RUNNER_TEMP/test_policy"
           "$RUNNER_TEMP/test_policy"
+          echo tools > "$phase_file"
           brew install dpkg ldid ripgrep
-          curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos -o "$RUNNER_TEMP/install-theos"
+          echo theos > "$phase_file"
+          curl -fsSL --connect-timeout 15 --max-time 120 https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos -o "$RUNNER_TEMP/install-theos"
           bash "$RUNNER_TEMP/install-theos"
           export THEOS="$HOME/theos"
+          echo compile > "$phase_file"
           make clean package FINALPACKAGE=1 ARCHS=arm64e
+          echo verify > "$phase_file"
           shopt -s nullglob
           packages=(packages/*.deb)
           test "${#packages[@]}" -eq 1
@@ -77,6 +83,10 @@ jobs:
           then
             shasum -a 256 "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
           else
+            if [[ -f "$RUNNER_TEMP/back-build-phase" ]]; then
+              phase="$(cat "$RUNNER_TEMP/back-build-phase")"
+              case "$phase" in policy|tools|theos|compile|verify) echo "Failed stage: $phase" ;; esac
+            fi
             if command -v rg >/dev/null; then
               rg --no-heading --no-filename --only-matching '[[:alnum:]_.-]+\.(xm|mm|m|h):[0-9]+:[0-9]+: (fatal )?error:|Undefined symbols for architecture arm64e|ld: symbol\(s\) not found for architecture arm64e|curl: \([0-9]+\)' "$log" | head -n 10 || true
             fi
