@@ -15,7 +15,10 @@ permissions:
 jobs:
   build:
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      GIT_TERMINAL_PROMPT: '0'
     steps:
       - name: Validate exact source commit
         env:
@@ -35,39 +38,75 @@ jobs:
           fetch-depth: 1
           show-progress: false
           path: back-source
-      - name: Build and verify private source without publishing logs
+      - name: Run navigation policy tests
         shell: bash
         working-directory: back-source
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror tests/test_policy.c -lm -o "$RUNNER_TEMP/test_policy" 2>/dev/null
+          "$RUNNER_TEMP/test_policy" >/dev/null 2>&1
+      - name: Install Intel build tools from prebuilt binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install --force-bottle make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 2 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 -o ldid
+          echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
+          chmod 700 ldid
+          echo "$PWD" >> "$GITHUB_PATH"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+      - name: Install RootHide Theos
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --quiet --recursive --jobs 4 https://github.com/roothide/theos.git "$THEOS"
+          make --version
+          command -v ldid
+      - name: Install iPhone SDK for private frameworks
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          umask 077
+          "$THEOS/bin/install-sdk" iPhoneOS16.5 >/dev/null 2>&1
+          test -d "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
+      - name: Compile arm64e and build Deb using Theos
+        shell: bash
+        working-directory: back-source
+        run: |
+          set -euo pipefail
           log="$(mktemp "$RUNNER_TEMP/back-build.XXXXXX")"
           trap 'rm -f "$log"' EXIT
-          if bash -euo pipefail >"$log" 2>&1 <<'BUILD'
-          phase_file="$RUNNER_TEMP/back-build-phase"
-          echo policy > "$phase_file"
-          cc -std=c11 -Wall -Wextra -Werror tests/test_policy.c -lm -o "$RUNNER_TEMP/test_policy"
-          "$RUNNER_TEMP/test_policy"
-          echo tools > "$phase_file"
-          brew install dpkg ldid ripgrep
-          echo theos > "$phase_file"
-          curl -fsSL --connect-timeout 15 --max-time 120 https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos -o "$RUNNER_TEMP/install-theos"
-          bash "$RUNNER_TEMP/install-theos"
-          export THEOS="$HOME/theos"
-          echo compile > "$phase_file"
-          make clean package FINALPACKAGE=1 ARCHS=arm64e
-          echo verify > "$phase_file"
+          if ! make package FINALPACKAGE=1 ARCHS=arm64e THEOS_PLATFORM_DEB_COMPRESSION_TYPE=gzip >"$log" 2>&1; then
+            python3 - "$log" <<'PY'
+          import re,sys
+          data=re.sub(r'\x1b\[[0-9;]*m','',open(sys.argv[1],errors='replace').read())
+          for error in re.findall(r'[A-Za-z0-9_.-]+\.(?:xm|mm|m|h):\d+:\d+: (?:fatal )?error:|Undefined symbols for architecture arm64e|ld: [a-z ]+ not found|command not found|No such file or directory|No rule to make target|\[-W[a-z0-9,=-]+\]|use of undeclared identifier|incompatible pointer types|property .*? not found on object' ,data)[:12]:
+              print('missing property' if error.startswith('property ') else error)
+          PY
+            exit 1
+          fi
+      - name: Verify Deb metadata and all three slices
+        shell: bash
+        working-directory: back-source
+        run: |
+          set -euo pipefail
           shopt -s nullglob
           packages=(packages/*.deb)
           test "${#packages[@]}" -eq 1
           deb="${packages[0]}"
-          test "$(dpkg-deb -f "$deb" Architecture)" = "iphoneos-arm64e"
-          test "$(dpkg-deb -f "$deb" Version)" = "2.0-4"
           dest="$RUNNER_TEMP/back-check"
           mkdir -p "$dest"
-          dpkg-deb -x "$deb" "$dest"
+          ar -p "$deb" control.tar.gz | tar -xzf - -C "$dest"
+          python3 - "$dest/control" <<'PY'
+          import pathlib,sys
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          assert {'Package: com.25mao.leftpan','Architecture: iphoneos-arm64e','Version: 2.0-4'}.issubset(lines)
+          PY
+          ar -p "$deb" data.tar.gz | tar -xzf - -C "$dest"
           dylib="$dest/Library/MobileSubstrate/DynamicLibraries/Back.dylib"
           prefs="$dest/Library/PreferenceBundles/leftPanPrefs.bundle/leftPanPrefs"
           settings="$dest/Library/MobileSubstrate/DynamicLibraries/BackSettings.dylib"
@@ -76,23 +115,10 @@ jobs:
           test "$(lipo -archs "$settings")" = "arm64e"
           test "$(/usr/libexec/PlistBuddy -c 'Print :entry:isController' "$dest/Library/PreferenceLoader/Preferences/leftPanPrefs.plist")" = "true"
           test ! -e "$dest/Library/MobileSubstrate/DynamicLibraries/leftPan.dylib"
-          otool -L "$dylib"
-          otool -L "$prefs"
+          otool -L "$dylib" >/dev/null
+          otool -L "$prefs" >/dev/null
           cp "$deb" "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
-          BUILD
-          then
-            shasum -a 256 "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
-          else
-            if [[ -f "$RUNNER_TEMP/back-build-phase" ]]; then
-              phase="$(cat "$RUNNER_TEMP/back-build-phase")"
-              case "$phase" in policy|tools|theos|compile|verify) echo "Failed stage: $phase" ;; esac
-            fi
-            if command -v rg >/dev/null; then
-              rg --no-heading --no-filename --only-matching '[[:alnum:]_.-]+\.(xm|mm|m|h):[0-9]+:[0-9]+: (fatal )?error:|Undefined symbols for architecture arm64e|ld: symbol\(s\) not found for architecture arm64e|curl: \([0-9]+\)' "$log" | head -n 10 || true
-            fi
-            echo '::error::Build failed; private source and full diagnostics withheld'
-            exit 1
-          fi
+          shasum -a 256 "$RUNNER_TEMP/Back-2.0-4-arm64e.deb"
       - name: Upload only the verified package
         uses: actions/upload-artifact@v4
         with:
