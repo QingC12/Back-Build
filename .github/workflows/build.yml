@@ -111,7 +111,7 @@ jobs:
           python3 - "$dest/control" <<'PY'
           import pathlib,sys
           lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
-          assert {'Package: com.25mao.leftpan','Architecture: iphoneos-arm64e','Version: 2.1','Name: Back'}.issubset(lines)
+          assert {'Package: com.25mao.leftpan','Architecture: iphoneos-arm64e','Version: 2.2','Name: Back'}.issubset(lines)
           PY
           ar -p "$deb" data.tar.gz | tar -xzf - -C "$dest"
           dylib="$dest/Library/MobileSubstrate/DynamicLibraries/Back.dylib"
@@ -124,17 +124,17 @@ jobs:
           test ! -e "$dest/Library/MobileSubstrate/DynamicLibraries/leftPan.dylib"
           otool -L "$dylib" >/dev/null
           otool -L "$prefs" >/dev/null
-          cp "$deb" "$RUNNER_TEMP/Back-2.1-arm64e.deb"
-          shasum -a 256 "$RUNNER_TEMP/Back-2.1-arm64e.deb"
+          cp "$deb" "$RUNNER_TEMP/Back-2.2-arm64e.deb"
+          shasum -a 256 "$RUNNER_TEMP/Back-2.2-arm64e.deb"
       - name: Upload only the verified package
         uses: actions/upload-artifact@v4
         with:
           name: back-arm64e-deb
-          path: ${{ runner.temp }}/Back-2.1-arm64e.deb
+          path: ${{ runner.temp }}/Back-2.2-arm64e.deb
           retention-days: 1
           if-no-files-found: error
       - name: Remove temporary private source and build intermediates
         if: always()
         shell: bash
         run: |
-          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/test_settings" "$RUNNER_TEMP/tools" "$RUNNER_TEMP/Back-2.1-arm64e.deb" >/dev/null 2>&1
+          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/test_settings" "$RUNNER_TEMP/tools" "$RUNNER_TEMP/Back-2.2-arm64e.deb" >/dev/null 2>&1
