@@ -1,9 +1,16 @@
-name: Build Back arm64e
-run-name: Back arm64e ${{ inputs.source_sha }}
+name: Build Back 2.3 arm64e
+run-name: Back 2.3 ${{ inputs.round_id }} ${{ inputs.runner }}
 
 on:
   workflow_dispatch:
     inputs:
+      round_id:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: choice
+        options: [macos-15-intel, macos-26-intel]
       source_sha:
         description: 'Exact 40-character commit SHA from private QingC12/Back'
         required: true
@@ -11,130 +18,88 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    if: github.repository == 'QingC12/Back-Build' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (inputs.runner == 'macos-15-intel' || inputs.runner == 'macos-26-intel')
+    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-26-intel' }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       GIT_TERMINAL_PROMPT: '0'
     steps:
-      - name: Validate exact source commit
+      - name: Intel 10s probe
+        shell: bash
         env:
+          ROUND_ID: ${{ inputs.round_id }}
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
-          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
-            echo '::error::source_sha must be an exact 40-character commit SHA'
-            exit 1
-          fi
-      - name: Checkout exact private source over HTTPS
-        uses: actions/checkout@v4
-        with:
-          repository: QingC12/Back
-          ref: ${{ inputs.source_sha }}
-          token: ${{ secrets.BACK_SOURCE_READ_TOKEN }}
-          persist-credentials: false
-          fetch-depth: 1
-          show-progress: false
-          path: back-source
-      - name: Run navigation policy tests
-        shell: bash
-        working-directory: back-source
-        run: |
           set -euo pipefail
-          cc -std=c11 -Wall -Wextra -Werror tests/test_policy.c -lm -o "$RUNNER_TEMP/test_policy" 2>/dev/null
-          "$RUNNER_TEMP/test_policy" >/dev/null 2>&1
-      - name: Test defaults, upgrades and every settings preset
-        shell: bash
-        working-directory: back-source
-        run: |
-          set -euo pipefail
-          clang -fobjc-arc -framework Foundation tests/test_settings.m -o "$RUNNER_TEMP/test_settings" >/dev/null 2>&1
-          "$RUNNER_TEMP/test_settings" >/dev/null 2>&1
-      - name: Install Intel build tools from prebuilt binaries
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install --force-bottle make
-          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-          mkdir -p "$RUNNER_TEMP/tools"
-          cd "$RUNNER_TEMP/tools"
-          curl -fsSL --retry 2 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 -o ldid
-          echo 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  ldid' | shasum -a 256 -c -
-          chmod 700 ldid
-          echo "$PWD" >> "$GITHUB_PATH"
-          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
-      - name: Install RootHide Theos
-        shell: bash
-        run: |
-          set -euo pipefail
-          git clone --quiet --recursive --jobs 4 https://github.com/roothide/theos.git "$THEOS"
-          make --version
-          command -v ldid
-      - name: Install iPhone SDK for private frameworks
+          [[ "$ROUND_ID" =~ ^[0-9a-f]{32}$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(uname -m)" = x86_64
+          xcrun --find clang >/dev/null
+          sleep 10
+          xcrun --sdk iphoneos --show-sdk-path >/dev/null
+      - name: Wait for same-round peer to stop before private checkout
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
+          ROUND_ID: ${{ inputs.round_id }}
+          LANE: ${{ inputs.runner }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          env = os.environ
+          peer = 'macos-26-intel' if env['LANE'] == 'macos-15-intel' else 'macos-15-intel'
+          title = 'Back 2.3 ' + env['ROUND_ID'] + ' ' + peer
+          url = ('repos/QingC12/Back-Build/actions/workflows/build.yml/runs'
+                 '?branch=main&event=workflow_dispatch&per_page=100&head_sha=' + env['GITHUB_SHA'])
+          for _ in range(90):
+              data = subprocess.run(['gh', 'api', url], capture_output=True, timeout=20)
+              if data.returncode == 0:
+                  runs = [r for r in json.loads(data.stdout)['workflow_runs'] if r['display_title'] == title]
+                  if len(runs) > 1:
+                      raise SystemExit('Ambiguous round')
+                  if runs and runs[0]['status'] == 'completed':
+                      if runs[0]['run_attempt'] != 1 or runs[0]['conclusion'] not in ('cancelled', 'failure'):
+                          raise SystemExit('Peer not eligible for handoff')
+                      if runs[0]['conclusion'] == 'failure':
+                          jobs_url = 'repos/QingC12/Back-Build/actions/runs/' + str(runs[0]['id']) + '/jobs'
+                          reply = subprocess.run(['gh', 'api', jobs_url], capture_output=True, timeout=20)
+                          jobs = json.loads(reply.stdout)['jobs'] if reply.returncode == 0 else []
+                          if len(jobs) != 1 or not any(s['name'] == 'Intel 10s probe' and s['conclusion'] == 'failure' for s in jobs[0]['steps']):
+                              raise SystemExit('Peer probe failure not confirmed')
+                      break
+              time.sleep(3)
+          else:
+              raise SystemExit('No confirmed handoff')
+          PY
+      - name: Checkout exact private source over HTTPS
+        shell: bash
+        env:
+          ARCHIVE: ${{ secrets.BACK_SOURCE_ARCHIVE }}
+        run: |
+          set -euo pipefail
+          mkdir back-source
+          curl -fsS --proto '=https' "$ARCHIVE" 2>/dev/null | tar -xz -C back-source --strip-components 1
+          test -s back-source/ci/build.sh
+      - name: Run private tests, compile and verify arm64e Deb
+        shell: bash
+        working-directory: back-source
+        env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          "$THEOS/bin/install-sdk" iPhoneOS16.5 >/dev/null 2>&1
-          test -d "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework"
-      - name: Compile arm64e and build Deb using Theos
-        shell: bash
-        working-directory: back-source
-        run: |
-          set -euo pipefail
-          log="$(mktemp "$RUNNER_TEMP/back-build.XXXXXX")"
-          trap 'rm -f "$log"' EXIT
-          if ! make package FINALPACKAGE=1 ARCHS=arm64e THEOS_PLATFORM_DEB_COMPRESSION_TYPE=gzip >"$log" 2>&1; then
-            python3 - "$log" <<'PY'
-          import re,sys
-          data=re.sub(r'\x1b\[[0-9;]*m','',open(sys.argv[1],errors='replace').read())
-          for error in re.findall(r'[A-Za-z0-9_.-]+\.(?:xm|mm|m|h):\d+:\d+: (?:fatal )?error:|Undefined symbols for architecture arm64e|ld: [a-z ]+ not found|command not found|No such file or directory|No rule to make target|\[-W[a-z0-9,=-]+\]|use of undeclared identifier|incompatible pointer types|property .*? not found on object' ,data)[:12]:
-              print('missing property' if error.startswith('property ') else error)
-          PY
-            exit 1
-          fi
-      - name: Verify Deb metadata and all three slices
-        shell: bash
-        working-directory: back-source
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          packages=(packages/*.deb)
-          test "${#packages[@]}" -eq 1
-          deb="${packages[0]}"
-          dest="$RUNNER_TEMP/back-check"
-          mkdir -p "$dest"
-          ar -p "$deb" control.tar.gz | tar -xzf - -C "$dest"
-          python3 - "$dest/control" <<'PY'
-          import pathlib,sys
-          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
-          assert {'Package: com.25mao.leftpan','Architecture: iphoneos-arm64e','Version: 2.2','Name: Back'}.issubset(lines)
-          PY
-          ar -p "$deb" data.tar.gz | tar -xzf - -C "$dest"
-          dylib="$dest/Library/MobileSubstrate/DynamicLibraries/Back.dylib"
-          prefs="$dest/Library/PreferenceBundles/leftPanPrefs.bundle/leftPanPrefs"
-          settings="$dest/Library/MobileSubstrate/DynamicLibraries/BackSettings.dylib"
-          test "$(lipo -archs "$dylib")" = "arm64e"
-          test "$(lipo -archs "$prefs")" = "arm64e"
-          test "$(lipo -archs "$settings")" = "arm64e"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :entry:isController' "$dest/Library/PreferenceLoader/Preferences/leftPanPrefs.plist")" = "true"
-          test ! -e "$dest/Library/MobileSubstrate/DynamicLibraries/leftPan.dylib"
-          otool -L "$dylib" >/dev/null
-          otool -L "$prefs" >/dev/null
-          cp "$deb" "$RUNNER_TEMP/Back-2.2-arm64e.deb"
-          shasum -a 256 "$RUNNER_TEMP/Back-2.2-arm64e.deb"
+        run: bash ci/build.sh
       - name: Upload only the verified package
         uses: actions/upload-artifact@v4
         with:
           name: back-arm64e-deb
-          path: ${{ runner.temp }}/Back-2.2-arm64e.deb
+          path: ${{ runner.temp }}/Back-2.3-arm64e.deb
           retention-days: 1
           if-no-files-found: error
       - name: Remove temporary private source and build intermediates
         if: always()
         shell: bash
         run: |
-          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/test_settings" "$RUNNER_TEMP/tools" "$RUNNER_TEMP/Back-2.2-arm64e.deb" >/dev/null 2>&1
+          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/test_settings" "$RUNNER_TEMP/tools" "$RUNNER_TEMP/Back-2.3-arm64e.deb" >/dev/null 2>&1
