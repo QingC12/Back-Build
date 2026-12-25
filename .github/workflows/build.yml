@@ -1,5 +1,5 @@
-name: Build Back 2.5 arm64e
-run-name: Back 2.5 ${{ inputs.round_id }} ${{ inputs.runner }}
+name: Build Back 2.4 arm64e
+run-name: Back 2.4 ${{ inputs.round_id }} ${{ inputs.runner }}
 
 on:
   workflow_dispatch:
@@ -53,7 +53,7 @@ jobs:
           import json, os, subprocess, time
           env = os.environ
           peer = 'macos-26-intel' if env['LANE'] == 'macos-15-intel' else 'macos-15-intel'
-          title = 'Back 2.5 ' + env['ROUND_ID'] + ' ' + peer
+          title = 'Back 2.4 ' + env['ROUND_ID'] + ' ' + peer
           url = ('repos/QingC12/Back-Build/actions/workflows/build.yml/runs'
                  '?branch=main&event=workflow_dispatch&per_page=100&head_sha=' + env['GITHUB_SHA'])
           for _ in range(90):
@@ -95,11 +95,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: back-arm64e-deb
-          path: ${{ runner.temp }}/Back-2.5-arm64e.deb
+          path: ${{ runner.temp }}/Back-2.4-arm64e.deb
           retention-days: 1
           if-no-files-found: error
       - name: Remove temporary private source and build intermediates
         if: always()
         shell: bash
         run: |
-          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/test_settings" "$RUNNER_TEMP/tools" "$RUNNER_TEMP/Back-2.5-arm64e.deb" >/dev/null 2>&1
+          rm -rf -- "$GITHUB_WORKSPACE/back-source" "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/back-check" "$RUNNER_TEMP/test_policy" "$RUNNER_TEMP/test_settings" "$RUNNER_TEMP/tools" "$RUNNER_TEMP/Back-2.4-arm64e.deb" >/dev/null 2>&1
